@@ -433,6 +433,7 @@ ROLE_ACCESS = {
 ROLE_PERMISSIONS = {
     "admin": {
         "manage_users",
+        "view_all_cases",
         "manage_clients",
         "manage_cases",
         "manage_tasks",
@@ -470,6 +471,8 @@ PERMISSION_KEYS = (
     "manage_users",
     "manage_clients",
     "manage_cases",
+    # Scope, not a module: see every client and case of the bureau, not only one's own.
+    "view_all_cases",
     "manage_tasks",
     "manage_documents",
     "manage_calendar",
@@ -542,7 +545,7 @@ def serialize_system_user(user):
         "mustChangePassword": profile.password_temporary,
         "passwordUpdatedAt": iso_datetime(profile.password_updated_at),
         "lastLoginAt": iso_datetime(profile.last_login_at),
-        "caseScope": "all" if profile.role == "admin" else "assigned",
+        "caseScope": "all" if "view_all_cases" in permission_keys else "assigned",
         "assignedCaseIds": [case.number for case in assigned_cases],
         "assignedCases": [
             {
@@ -2561,8 +2564,13 @@ def require_demo_admin(request):
 def permissions_for_user(user):
     profile = profile_for_user(user) if user else None
     if profile and profile.module_permissions:
-        return set(sanitize_permission_keys(profile.module_permissions))
-    return set(ROLE_PERMISSIONS.get(profile.role if profile else "", set()))
+        permissions = set(sanitize_permission_keys(profile.module_permissions))
+    else:
+        permissions = set(ROLE_PERMISSIONS.get(profile.role if profile else "", set()))
+    # An administrator always works with the whole base, whatever tiles are ticked.
+    if profile and profile.role == "admin":
+        permissions.add("view_all_cases")
+    return permissions
 
 
 def sanitize_permission_keys(keys):
@@ -2576,6 +2584,7 @@ def permission_flags(keys):
         "canManageUsers": "manage_users" in permissions,
         "canManageClients": "manage_clients" in permissions,
         "canManageCases": "manage_cases" in permissions,
+        "canViewAllCases": "view_all_cases" in permissions,
         "canManageTasks": "manage_tasks" in permissions,
         "canManageDocuments": "manage_documents" in permissions,
         "canManageCalendar": "manage_calendar" in permissions,
@@ -2595,7 +2604,10 @@ def role_for_user(user):
 
 
 def user_can_see_all_cases(user):
-    return role_for_user(user) == "admin"
+    # Administrators, plus anyone given the "whole base" tile in their user card. It only
+    # widens WHICH clients/cases are visible; what the user may do with them still comes
+    # from the module permissions (manage_cases, view_finance, ...).
+    return "view_all_cases" in permissions_for_user(user)
 
 
 def request_permissions(request):
@@ -3146,7 +3158,7 @@ def cases_api(request):
             return forbidden
         data = sanitize_case_payload_for_permissions(request, parse_body(request))
         current_user = current_demo_user(request)
-        if not user_can_see_all_cases(current_user) and not data.get("responsible"):
+        if role_for_user(current_user) != "admin" and not data.get("responsible"):
             data["responsible"] = user_name(current_user)
         try:
             item = upsert_case(data)

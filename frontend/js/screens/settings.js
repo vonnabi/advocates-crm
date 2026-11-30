@@ -13,6 +13,8 @@ const permissionOptions = [
   { key: "", label: "Дашборд", icon: navIconName("dashboard"), note: "базовий огляд", locked: true },
   { key: "manage_cases", label: "Справи", icon: navIconName("cases"), note: "список і картки справ" },
   { key: "manage_clients", label: "Клієнти", icon: navIconName("clients"), note: "клієнтська база" },
+  // Not a menu section but a scope: every client and case of the bureau instead of only one's own.
+  { key: "view_all_cases", label: "Вся база", icon: "eye", note: "усі клієнти і справи бюро" },
   { key: "manage_calendar", label: "Календар", icon: navIconName("calendar"), note: "події та дедлайни" },
   { key: "manage_tasks", label: "Задачі", icon: navIconName("tasks"), note: "задачі і підзадачі" },
   { key: "manage_documents", label: "Документи", icon: navIconName("documents"), note: "архів і файли" },
@@ -1290,9 +1292,17 @@ function openClientPickerDialog(ctx, parentForm) {
 
 function syncCaseScope(form) {
   const isAdmin = form.elements.role.value === "Адміністратор";
-  form.querySelector("[data-settings-case-scope]").textContent = isAdmin ? "Повний доступ до всіх справ" : "Доступ тільки до вибраних справ";
-  form.querySelector("[data-settings-cases-controls]").toggleAttribute("hidden", isAdmin);
-  form.querySelector("[data-settings-cases-grid]").toggleAttribute("hidden", isAdmin);
+  const wholeBaseTile = form.querySelector("input[name='permissionKeys'][value='view_all_cases']");
+  // An administrator always sees everything, so the tile is shown ticked and fixed for that role.
+  if (wholeBaseTile) {
+    if (isAdmin) wholeBaseTile.checked = true;
+    wholeBaseTile.disabled = isAdmin;
+    wholeBaseTile.closest(".settings-permission-tile")?.classList.toggle("is-locked", isAdmin);
+  }
+  const seesAll = isAdmin || Boolean(wholeBaseTile?.checked);
+  form.querySelector("[data-settings-case-scope]").textContent = seesAll ? "Повний доступ до всіх справ" : "Доступ тільки до вибраних справ";
+  form.querySelector("[data-settings-cases-controls]").toggleAttribute("hidden", seesAll);
+  form.querySelector("[data-settings-cases-grid]").toggleAttribute("hidden", seesAll);
 }
 
 function applyRoleDefaultsToForm(form, icon) {
@@ -1300,12 +1310,14 @@ function applyRoleDefaultsToForm(form, icon) {
   form.elements.access.value = roleAccessMap[role] || roleAccessMap["Помічник"];
   form.querySelector("[data-settings-permissions-grid]").innerHTML = renderPermissionCheckboxes(icon, rolePermissionMap[role] || rolePermissionMap["Помічник"]);
   syncSettingsCustomSelects(form);
+  syncCaseScope(form);
 }
 
 function applyAccessPresetToForm(form, icon) {
   const access = form.elements.access.value;
   if (access === "Індивідуальний доступ") return;
   form.querySelector("[data-settings-permissions-grid]").innerHTML = renderPermissionCheckboxes(icon, accessPermissionMap[access] || []);
+  syncCaseScope(form);
 }
 
 function closeSettingsCustomSelects(form, except = null) {
@@ -1895,6 +1907,7 @@ function ensureInviteDialog(ctx) {
     if (event.target?.name === "permissionKeys") {
       form.elements.access.value = "Індивідуальний доступ";
       syncSettingsCustomSelects(form);
+      if (event.target.value === "view_all_cases") syncCaseScope(form);
     }
     if (event.target?.name === "assignedCaseIds") {
       const selectedIds = syncStoredCaseIdsFromForm(form);

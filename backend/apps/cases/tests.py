@@ -1105,6 +1105,70 @@ class DemoApiTests(TestCase):
         self.assertEqual(created["email"], "zapasnyi@example.com")
         self.assertIn(case_number, created["assignedCaseIds"])
 
+    def test_whole_base_permission_shows_every_client_and_case(self):
+        # The "Вся база" tile widens WHICH records a lawyer sees; it adds no modules.
+        User = get_user_model()
+        lawyer_keys = ["manage_clients", "manage_cases", "manage_calendar", "manage_tasks", "manage_documents"]
+        payload = {
+            "name": "Оглядач Марта Іванівна",
+            "email": "whole.base@example.com",
+            "password": "start12345",
+            "passwordTemporary": False,
+            "role": "Адвокат",
+            "access": "Індивідуальний доступ",
+            "permissionKeys": lawyer_keys,
+        }
+        created = self.client.post("/api/users/", payload, content_type="application/json").json()
+        self.assertEqual(created["caseScope"], "assigned")
+        self.assertFalse(created["permissions"]["canViewAllCases"])
+
+        def bootstrap_as_lawyer():
+            self.client.post("/api/auth/logout/", {}, content_type="application/json")
+            login = self.client.post(
+                "/api/auth/login/",
+                {"email": "whole.base@example.com", "password": "start12345"},
+                content_type="application/json",
+            )
+            self.assertEqual(login.status_code, 200)
+            data = self.client.get("/api/bootstrap/").json()
+            self.client.post("/api/auth/logout/", {}, content_type="application/json")
+            return data
+
+        limited = bootstrap_as_lawyer()
+        self.assertEqual(limited["cases"], [])
+        self.assertEqual(limited["clients"], [])
+
+        updated = self.client.put(
+            f"/api/users/{created['id']}/",
+            {**payload, "permissionKeys": [*lawyer_keys, "view_all_cases"]},
+            content_type="application/json",
+        ).json()
+        self.assertEqual(updated["caseScope"], "all")
+        self.assertTrue(updated["permissions"]["canViewAllCases"])
+
+        whole = bootstrap_as_lawyer()
+        self.assertEqual({item["id"] for item in whole["cases"]}, set(Case.objects.values_list("number", flat=True)))
+        self.assertEqual({item["id"] for item in whole["clients"]}, set(Client.objects.values_list("id", flat=True)))
+        self.assertEqual(len(whole["tasks"]), Task.objects.count())
+        # Still a lawyer: no finance, no staff directory, no settings rights.
+        self.assertEqual(whole["financeOperations"], [])
+        self.assertEqual([user["id"] for user in whole["settingsUsers"]], [created["id"]])
+        self.assertFalse(whole["session"]["permissions"]["canManageUsers"])
+        self.assertFalse(whole["session"]["permissions"]["canSeeFinance"])
+
+        # Switching the tile off returns the lawyer to their own cases only.
+        self.client.put(f"/api/users/{created['id']}/", payload, content_type="application/json")
+        self.assertEqual(bootstrap_as_lawyer()["cases"], [])
+
+        # An administrator sees everything regardless of which tiles are ticked.
+        admin = User.objects.get(email="ivanenko@advocates.crm")
+        profile = UserProfile.objects.get(user=admin)
+        profile.module_permissions = ["manage_users", "manage_cases"]
+        profile.save(update_fields=["module_permissions"])
+        session = self.client.get("/api/session/").json()
+        self.assertEqual(session["user"]["caseScope"], "all")
+        self.assertEqual(len(self.client.get("/api/cases/").json()["results"]), Case.objects.count())
+
     def test_bootstrap_hides_integration_secrets_from_non_admins(self):
         # /api/bootstrap/ is loaded by every signed-in user, so provider tokens and the
         # ONLYOFFICE signing secret must reach administrators only.
