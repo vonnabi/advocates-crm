@@ -107,10 +107,12 @@ export function setupCaseForm({ state, $, caseById, formatDate, renderAll, switc
     let savedCase = newCase;
     if (shouldUseApi(state)) {
       try {
-        // Force a POST (create): send the number in `number`, keep `id` empty so
-        // saveCaseToApi does not mistake this for an update (PUT) of a case that
-        // does not exist yet. The backend accepts any string as the case number.
-        savedCase = normalizeCase(await saveCaseToApi({ ...newCase, id: "", number: nextId }));
+        // Force a POST (create): keep `id` empty so saveCaseToApi does not mistake this
+        // for an update (PUT) of a case that does not exist yet. Send only the number the
+        // user typed (the backend accepts any string). When it is left empty the backend
+        // picks the next free number across ALL cases: the browser only knows the cases
+        // this user may see, so a number computed here collides with other lawyers' cases.
+        savedCase = normalizeCase(await saveCaseToApi({ ...newCase, id: "", number }));
       } catch (error) {
         showToast(apiErrorMessage(error, "Не вдалося створити справу в базі."), "danger");
         return;

@@ -1105,6 +1105,58 @@ class DemoApiTests(TestCase):
         self.assertEqual(created["email"], "zapasnyi@example.com")
         self.assertIn(case_number, created["assignedCaseIds"])
 
+    def test_lawyer_without_cases_can_add_a_client_and_a_case(self):
+        # Mirrors what the browser sends for a lawyer: the only "responsible" on offer is
+        # the lawyer, and an empty case number means "server, pick the next free one" —
+        # the browser cannot do that itself because it only knows the cases she may see.
+        name = "Нова Адвокатка Тест"
+        self.client.post(
+            "/api/users/",
+            {
+                "name": name,
+                "email": "new.lawyer@example.com",
+                "password": "start12345",
+                "passwordTemporary": False,
+                "role": "Адвокат",
+                "access": "Індивідуальний доступ",
+                "permissionKeys": ["manage_clients", "manage_cases", "manage_calendar", "manage_tasks", "manage_documents"],
+            },
+            content_type="application/json",
+        )
+        self.client.post("/api/auth/logout/", {}, content_type="application/json")
+        login_response = self.client.post(
+            "/api/auth/login/",
+            {"email": "new.lawyer@example.com", "password": "start12345"},
+            content_type="application/json",
+        )
+        self.assertEqual(login_response.status_code, 200)
+        bootstrap = self.client.get("/api/bootstrap/").json()
+        self.assertEqual(bootstrap["clients"], [])
+        self.assertEqual(bootstrap["cases"], [])
+
+        client_response = self.client.post(
+            "/api/clients/",
+            {"name": "Клієнт нової адвокатки", "phone": "+380 50 000 00 00", "manager": name, "status": "Новий"},
+            content_type="application/json",
+        )
+        self.assertEqual(client_response.status_code, 200)
+        client_id = client_response.json()["id"]
+
+        taken_numbers = set(Case.objects.values_list("number", flat=True))
+        case_response = self.client.post(
+            "/api/cases/",
+            {"id": "", "number": "", "clientId": client_id, "title": "Перша справа нової адвокатки", "responsible": name},
+            content_type="application/json",
+        )
+        self.assertEqual(case_response.status_code, 200)
+        case_number = case_response.json()["id"]
+        self.assertTrue(case_number)
+        self.assertNotIn(case_number, taken_numbers)
+
+        bootstrap = self.client.get("/api/bootstrap/").json()
+        self.assertEqual([item["id"] for item in bootstrap["clients"]], [client_id])
+        self.assertEqual([item["id"] for item in bootstrap["cases"]], [case_number])
+
     def test_merge_placeholder_users_moves_work_to_the_real_account(self):
         User = get_user_model()
         name = "Дублікат Яна Миколаївна"
