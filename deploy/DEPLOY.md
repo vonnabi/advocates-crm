@@ -22,6 +22,16 @@ ufw allow OpenSSH && ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
 curl -fsSL https://get.docker.com | sh
 ```
 
+SSH — keys only. Run this **after** your public key is in `/root/.ssh/authorized_keys`
+(check that `ssh root@SERVER true` works without a password first):
+```bash
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' \
+  > /etc/ssh/sshd_config.d/00-crm-hardening.conf
+sshd -t && systemctl reload ssh
+```
+The file name starts with `00-` on purpose: sshd keeps the first value it reads, and the
+cloud image ships a `50-cloud-init.conf` that turns password logins back on.
+
 ## 2. Get the code
 ```bash
 git clone https://github.com/vonnabi/advocates-crm.git /opt/crm
