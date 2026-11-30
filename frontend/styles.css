@@ -529,6 +529,14 @@ textarea {
   padding-right: 2px;
 }
 
+/* Menu items hidden for the user's role stay hidden at every width. The tablet/phone
+   drawer forces `#primary-sidebar .nav-item { display: flex !important }`, which used to
+   override the [hidden] attribute and show every section to limited roles — hence the id. */
+#primary-sidebar .nav-item[hidden],
+.nav-item[hidden] {
+  display: none !important;
+}
+
 .nav-item {
   position: relative;
   min-height: 44px;

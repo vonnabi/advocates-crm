@@ -1105,6 +1105,42 @@ class DemoApiTests(TestCase):
         self.assertEqual(created["email"], "zapasnyi@example.com")
         self.assertIn(case_number, created["assignedCaseIds"])
 
+    def test_bootstrap_hides_integration_secrets_from_non_admins(self):
+        # /api/bootstrap/ is loaded by every signed-in user, so provider tokens and the
+        # ONLYOFFICE signing secret must reach administrators only.
+        settings, _created = CRMSettings.objects.get_or_create(key="global")
+        settings.integration_settings = {
+            "Telegram": {"botToken": "telegram-secret", "chatId": "@admin", "webhookUrl": ""},
+            "SMS": {"provider": "TurboSMS", "sender": "Advocates", "apiKey": "sms-secret"},
+            "Е-підпис": {"provider": "Вчасно", "apiToken": "sign-secret", "callbackUrl": "", "edrpou": ""},
+        }
+        settings.save(update_fields=["integration_settings"])
+
+        with patch.dict(os.environ, {"ONLYOFFICE_JWT_SECRET": "jwt-secret", "ONLYOFFICE_DOCUMENT_SERVER_URL": "https://office.example.com"}):
+            admin_settings = self.client.get("/api/bootstrap/").json()["settings"]["integrationSettings"]
+            self.assertEqual(admin_settings["Telegram"]["botToken"], "telegram-secret")
+            self.assertEqual(admin_settings["ONLYOFFICE"]["jwtSecret"], "jwt-secret")
+
+            login_response = self.client.post(
+                "/api/auth/login/",
+                {"email": "kravchuk@advocates.crm", "password": "demo12345"},
+                content_type="application/json",
+            )
+            self.assertEqual(login_response.status_code, 200)
+            response = self.client.get("/api/bootstrap/")
+
+        staff_settings = response.json()["settings"]["integrationSettings"]
+        self.assertEqual(staff_settings["Telegram"]["botToken"], "")
+        self.assertEqual(staff_settings["SMS"]["apiKey"], "")
+        self.assertEqual(staff_settings["Е-підпис"]["apiToken"], "")
+        self.assertEqual(staff_settings["ONLYOFFICE"]["jwtSecret"], "")
+        # Non-secret fields the UI needs are still there.
+        self.assertEqual(staff_settings["ONLYOFFICE"]["documentServerUrl"], "https://office.example.com")
+        self.assertEqual(staff_settings["Telegram"]["chatId"], "@admin")
+        body = response.content.decode()
+        for secret in ("telegram-secret", "sms-secret", "sign-secret", "jwt-secret"):
+            self.assertNotIn(secret, body)
+
     def test_lawyer_without_cases_can_add_a_client_and_a_case(self):
         # Mirrors what the browser sends for a lawyer: the only "responsible" on offer is
         # the lawyer, and an empty case number means "server, pick the next free one" —

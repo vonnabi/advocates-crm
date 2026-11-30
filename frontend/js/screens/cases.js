@@ -1587,7 +1587,7 @@ function renderCaseProfile(id) {
   state.selectedCaseId = item.id;
   state.caseScreen = "detail";
   $("#case-detail").innerHTML = `
-    <button class="case-back" id="back-to-case-list" type="button">← Назад к списку справ</button>
+    <button class="case-back" id="back-to-case-list" type="button">← Назад до списку справ</button>
     <div class="case-detail-head">
       <div>
         <div class="case-title-line">

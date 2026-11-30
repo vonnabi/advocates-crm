@@ -1911,6 +1911,25 @@ def serialize_crm_settings(settings=None):
     }
 
 
+# Integration credentials. Only the administrator's settings screen needs them; everyone
+# else still gets the non-secret fields (e.g. the ONLYOFFICE server URL that loads the editor).
+SECRET_INTEGRATION_FIELDS = {
+    "Telegram": ("botToken",),
+    "SMS": ("apiKey",),
+    "Е-підпис": ("apiToken",),
+    "ONLYOFFICE": ("jwtSecret",),
+}
+
+
+def without_integration_secrets(payload):
+    integration_settings = {name: dict(values) for name, values in (payload.get("integrationSettings") or {}).items()}
+    for name, fields in SECRET_INTEGRATION_FIELDS.items():
+        for field in fields:
+            if field in integration_settings.get(name, {}):
+                integration_settings[name][field] = ""
+    return {**payload, "integrationSettings": integration_settings}
+
+
 def mailing_provider_status_payload():
     settings = serialize_crm_settings()
     return {
@@ -5346,7 +5365,8 @@ def bootstrap_api(_request):
         "salaries": [serialize_salary(item) for item in Salary.objects.all()] if can_see_finance else [],
         "finance": finance_summary_payload(finance_cases) if can_see_finance else empty_finance_summary_payload(),
         "mailing": mailing_payload() if "manage_mailings" in permissions_for_user(current_user) else {},
-        "settings": serialize_crm_settings(),
+        # Every signed-in user loads this payload, so integration secrets go to admins only.
+        "settings": serialize_crm_settings() if can_manage_users else without_integration_secrets(serialize_crm_settings()),
         "auditLogs": recent_audit_logs() if "manage_users" in permissions_for_user(current_user) else [],
         "meta": {
             "clients": clients.count(),
