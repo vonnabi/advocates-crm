@@ -17,15 +17,16 @@ REMOTE_DIR="${CRM_DEPLOY_DIR:-/opt/crm}"
 # --- Preflight: can we log in WITHOUT a password? -------------------------------
 if ! ssh -o BatchMode=yes -o ConnectTimeout=8 "${HOST}" true 2>/dev/null; then
   cat <<'MSG'
-✖ Не вдалося зайти на сервер без пароля.
+✖ Не вдалося зайти на сервер по SSH-ключу.
 
+  Вхід по паролю на сервері вимкнено — працюють тільки ключі.
   Одноразове налаштування (детально: scripts/deploy-setup.md):
 
     # 1) ключ (пропусти, якщо ~/.ssh/id_ed25519 вже є)
     ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
 
-    # 2) віддати публічний ключ серверу — спитає пароль сервера ОДИН раз
-    ssh-copy-id root@212.227.22.42
+    # 2) додати публічний ключ на сервер: з комп'ютера, що вже має доступ,
+    #    або через консоль хостинг-провайдера (див. scripts/deploy-setup.md)
 
     # 3) зручний alias "crm"
     printf '\nHost crm\n  HostName 212.227.22.42\n  User root\n  IdentityFile ~/.ssh/id_ed25519\n' >> ~/.ssh/config
