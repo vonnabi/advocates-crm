@@ -6,7 +6,7 @@ from django.core.management import call_command
 from django.db.models import Q
 from django.test import TestCase
 from django.utils import timezone
-from io import BytesIO
+from io import BytesIO, StringIO
 from unittest.mock import patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
@@ -1048,6 +1048,98 @@ class DemoApiTests(TestCase):
 
         bootstrap = self.client.get("/api/bootstrap/").json()
         self.assertEqual([item["id"] for item in bootstrap["cases"]], [demo_case_number("5678")])
+
+    def test_responsible_picked_by_name_resolves_to_the_existing_account(self):
+        # Accounts created in Settings get an email-derived username. Picking that person
+        # as responsible (forms send the display name) must use their own account, not
+        # create a login-less duplicate that owns the case instead of them.
+        User = get_user_model()
+        name = "Перевірко Олена Іванівна"
+        created = self.client.post(
+            "/api/users/",
+            {"name": name, "email": "perevirko@example.com", "password": "start12345", "passwordTemporary": False, "role": "Адвокат"},
+            content_type="application/json",
+        ).json()
+
+        response = self.client.post(
+            "/api/cases/",
+            {"clientId": Client.objects.first().id, "title": "Справа з відповідальним за іменем", "responsible": name},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        case_number = response.json()["id"]
+
+        self.assertEqual(Case.objects.get(number=case_number).responsible_id, created["id"])
+        self.assertEqual(User.objects.filter(first_name=name).count(), 1)
+
+        self.client.post("/api/auth/logout/", {}, content_type="application/json")
+        login_response = self.client.post(
+            "/api/auth/login/",
+            {"email": "perevirko@example.com", "password": "start12345"},
+            content_type="application/json",
+        )
+        self.assertEqual(login_response.status_code, 200)
+        bootstrap = self.client.get("/api/bootstrap/").json()
+        self.assertEqual([item["id"] for item in bootstrap["cases"]], [case_number])
+
+    def test_account_created_after_being_picked_by_name_keeps_assigned_cases(self):
+        User = get_user_model()
+        name = "Запасний Андрій Петрович"
+        response = self.client.post(
+            "/api/cases/",
+            {"clientId": Client.objects.first().id, "title": "Справа до створення акаунта", "responsible": name},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        case_number = response.json()["id"]
+        placeholder = User.objects.get(first_name=name)
+
+        created = self.client.post(
+            "/api/users/",
+            {"name": name, "email": "zapasnyi@example.com", "password": "start12345", "role": "Адвокат"},
+            content_type="application/json",
+        ).json()
+
+        self.assertEqual(created["id"], placeholder.id)
+        self.assertEqual(User.objects.filter(first_name=name).count(), 1)
+        self.assertEqual(created["email"], "zapasnyi@example.com")
+        self.assertIn(case_number, created["assignedCaseIds"])
+
+    def test_merge_placeholder_users_moves_work_to_the_real_account(self):
+        User = get_user_model()
+        name = "Дублікат Яна Миколаївна"
+        account = User.objects.create(username="dublikat_example_com", first_name=name, email="dublikat@example.com")
+        account.set_password("start12345")
+        account.save()
+        UserProfile.objects.create(user=account, role="lawyer")
+        placeholder = User.objects.create(username="crm_0123456789", first_name=name)
+        UserProfile.objects.create(user=placeholder, role="assistant")
+
+        case, shared_case = Case.objects.order_by("id")[:2]
+        Case.objects.filter(pk=case.pk).update(responsible=placeholder)
+        CaseMember.objects.create(case=case, user=placeholder, role=CaseMember.Role.ASSISTANT)
+        CaseMember.objects.create(case=shared_case, user=placeholder, role=CaseMember.Role.ASSISTANT)
+        CaseMember.objects.create(case=shared_case, user=account, role=CaseMember.Role.LAWYER)
+        task = Task.objects.order_by("id").first()
+        Task.objects.filter(pk=task.pk).update(responsible=placeholder)
+
+        call_command("merge_placeholder_users", stdout=StringIO())
+        case.refresh_from_db()
+        placeholder.refresh_from_db()
+        self.assertEqual(case.responsible_id, placeholder.id)
+        self.assertTrue(placeholder.is_active)
+
+        call_command("merge_placeholder_users", apply=True, stdout=StringIO())
+        case.refresh_from_db()
+        task.refresh_from_db()
+        placeholder.refresh_from_db()
+        self.assertEqual(case.responsible_id, account.id)
+        self.assertEqual(task.responsible_id, account.id)
+        self.assertEqual(CaseMember.objects.get(case=case, user=account).role, CaseMember.Role.LAWYER)
+        self.assertEqual(CaseMember.objects.filter(case=shared_case, user=account).count(), 1)
+        self.assertFalse(CaseMember.objects.filter(user=placeholder).exists())
+        self.assertFalse(placeholder.is_active)
+        self.assertFalse(UserProfile.objects.get(user=placeholder).is_active_member)
 
     def test_role_permissions_limit_write_actions(self):
         assistant_login = self.client.post(

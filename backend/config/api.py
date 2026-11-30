@@ -22,7 +22,8 @@ from django.core.exceptions import BadRequest
 from django.core.files.base import ContentFile
 from django.core.management import call_command
 from django.db import transaction
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Count, F, Q, Sum, Value
+from django.db.models.functions import Concat, Trim
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -371,9 +372,49 @@ def username_from_name(name):
     return f"crm_{digest}"
 
 
+def is_placeholder_user(user):
+    """A stand-in auto-created for a name picked in a form: it was never given a way
+    to sign in (no password, no email)."""
+    return not user.password and not user.email
+
+
+def users_with_display_name(name):
+    wanted = str(name or "").strip()
+    if not wanted:
+        return []
+    return list(
+        get_user_model()
+        .objects.annotate(crm_display_name=Trim(Concat("first_name", Value(" "), "last_name")))
+        .filter(crm_display_name__iexact=wanted)
+    )
+
+
+def account_for_display_name(name):
+    """The account a display name refers to, or None.
+
+    A real account always beats a placeholder, an active one beats a deactivated one,
+    and the oldest wins a tie.
+    """
+    matches = users_with_display_name(name)
+    matches.sort(key=lambda user: (is_placeholder_user(user), not user.is_active, user.id))
+    return matches[0] if matches else None
+
+
+def placeholder_for_display_name(name):
+    placeholders = [user for user in users_with_display_name(name) if is_placeholder_user(user)]
+    return min(placeholders, key=lambda user: user.id) if placeholders else None
+
+
 def user_for_name(name):
     if not name:
         return None
+    # Forms send responsibles/managers as display names. Look for the person's own
+    # account first: accounts created in Settings get a username derived from their
+    # email, so the name-derived username below misses them and would silently create a
+    # login-less duplicate that owns the case instead of the actual employee.
+    existing = account_for_display_name(name)
+    if existing:
+        return existing
     User = get_user_model()
     user, _created = User.objects.get_or_create(username=username_from_name(name), defaults={"first_name": name})
     if not user.first_name:
@@ -522,11 +563,13 @@ def upsert_system_user(data, user=None):
     role, default_access = ROLE_ACCESS.get(role_label, ROLE_ACCESS["Помічник"])
     access = data.get("access") or default_access
     if not user:
+        User = get_user_model()
         username = username_from_name(email or name)
-        user, _created = get_user_model().objects.get_or_create(
-            username=username,
-            defaults={"first_name": name, "email": email},
-        )
+        # If this person was picked by name before they had an account, reuse that
+        # stand-in so the cases and tasks already assigned to them stay with them.
+        user = User.objects.filter(username=username).first() or placeholder_for_display_name(name)
+        if not user:
+            user = User.objects.create(username=username, first_name=name, email=email)
     user.first_name = name
     user.email = email
     user.is_staff = role == "admin"
